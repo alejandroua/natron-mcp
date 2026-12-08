@@ -253,7 +253,7 @@ def _wait_ready(session: dict[str, Any], wait_ready_s: float) -> None:
     if wait_ready_s <= 0:
         return
     from .bridge_client import BridgeClient
-    from .modal_windows import dialog_candidates, modal_dismiss
+    from .modal_windows import dialog_candidates, modal_answer
 
     policy = modal_policy()
     deadline = time.time() + wait_ready_s
@@ -278,10 +278,11 @@ def _wait_ready(session: dict[str, Any], wait_ready_s: float) -> None:
                     pid = session.get("pid")
                     cands = dialog_candidates(int(pid)) if pid else []
                     if cands:
-                        res = modal_dismiss(int(pid), policy)
+                        action = "accept" if policy == "save" else "reject"
+                        res = modal_answer(int(pid), action)
                         dismissed_once = True
-                        _log_spawn(session, "auto-dismissed startup dialog per policy=%s: %s"
-                                   % (policy, res))
+                        _log_spawn(session, "auto-answered startup dialog (%s) per policy=%s: %s"
+                                   % (action, policy, res))
                 except Exception:
                     pass
             time.sleep(1.0)

@@ -146,7 +146,7 @@ Claude Desktop (`claude_desktop_config.json`):
 Claude Code (`.claude/mcp.json`): `{"natron": {"command": "C:\\...\\natron-mcp.exe"}}`.
 For the HTTP transport point any MCP client at `http://127.0.0.1:8765/mcp`.
 
-## Tool surface (Phase-1 lean core, 26 tools + M1 session ops)
+## Tool surface (Phase-1 lean core, M1 session ops, GUI input)
 
 `sessions_list`, `session_info`, `project_info`, `project_set_settings`,
 `project_save/load/new`, `nodes_list`, `node_get`, `node_create`,
@@ -154,14 +154,78 @@ For the HTTP transport point any MCP client at `http://127.0.0.1:8765/mcp`.
 `node_disconnect`, `node_position_set`, `knobs_get`, `knobs_set`,
 `param_expression_set/get`, `param_keyframe_set/remove`,
 `param_keyframes_get`, `param_animated_get`, `plugins_search`, `layers_list`,
-`exec_python` (AST-gated, enabled by default), `render_start`,
+`gui_widgets`, `gui_click` (GUI sessions: enumerate controls and synthesize
+mouse clicks), `viewport_screenshot`, `viewer_capture` (GUI sessions: PNG of a
+3D viewport or 2D viewer framebuffer), `exec_python` (AST-gated, enabled by
+default), `render_start`,
 `render_status`, `tasks_list`, `events_poll`, plus M1's `sessions_spawn`,
 `session_kill`, `session_restart`, `session_modal_status`,
-`session_modal_dismiss`.
+`session_modal_dismiss`, and dialog interception's `session_dialogs`,
+`session_dialog_answer`.
 
 All tool docstrings are the agent-facing contracts. Op naming on the wire
 mirrors the Python API 1:1 (`project.*`, `nodes.*`, `knobs.*`, `params.*`,
-`render.*`, `plugins.*`, `exec.*`, `session.*`, `meta.*`).
+`render.*`, `plugins.*`, `gui.*`, `capture.*`, `exec.*`, `session.*`, `meta.*`).
+
+### GUI mouse input
+
+Natron's Python API does not expose every GUI action (the 3D viewport pane is
+created only from a tab widget's context menu). `gui_widgets` lists visible
+widgets, menu actions and tabs with global-screen coordinates; `gui_click`
+sends in-process Qt mouse events (left/right/middle, double-click, modifiers)
+to a coordinate, widget, tab or open-menu action. No OS-level cursor automation
+is used, so it is cross-platform and does not move the physical mouse.
+
+```text
+gui_widgets(query="Manage the layouts")   # pane layout buttons
+gui_click(text="pane1")                   # open that pane's menu
+gui_widgets(query="New 3D viewport")      # transient QMenu is listed now
+gui_click(action="New 3D viewport")       # creates Natron::Viewport3DTab
+```
+
+Clicks are deferred one Qt event-loop turn so a click that opens a modal
+dialog cannot wedge the bridge. See [`docs/GUI-INPUT.md`](docs/GUI-INPUT.md)
+for the full contract, limits and safety notes.
+
+### Dialog interception
+
+`session_dialogs` inspects visible dialogs with their real contents: title,
+message, informative/detailed text, buttons with Qt roles and QMessageBox
+standard-button identities, checkboxes and input fields. `session_dialog_answer`
+answers by semantics (`accept`, `reject`, `save`, `discard`, `cancel`, …) or an
+explicit button label, and can set a “Don’t ask again” checkbox.
+
+When the bridge is wedged by a *Python-initiated* modal (it holds the GIL),
+the server falls back to Windows UI Automation: it reads the Qt accessibility
+tree (message text, button names/automation IDs, checkboxes) and invokes a
+specific button or toggles a checkbox. If UIA is unavailable or does not find
+the control, it sends `BM_CLICK` to native buttons, else Return for
+accept/default-Yes and Escape for reject/No/Cancel. This makes auto-save
+recovery prompts answerable even when no Python runs in the host and without
+bringing Natron to the foreground. In-host rich inspection works on every
+platform; the wedged-dialog fallback is Windows-only and needs `comtypes`.
+See [`docs/M1-NOTES.md`](docs/M1-NOTES.md).
+
+### Framebuffer capture
+
+`viewport_screenshot` and `viewer_capture` read a pane's own GL framebuffer
+(`QOpenGLWidget::grabFramebuffer()`) and write a PNG, returning its path, pixel
+size, byte count and the widget geometry (rect/center/dpr) so the pane can be
+clicked afterwards. Because the read happens in-process it works while the
+window is covered, unfocused or on another desktop — no screen capture, no DPI
+scaling surprises from the OS.
+
+```text
+viewport_screenshot()                      # 3D viewport -> PNG path
+viewport_screenshot(kind="vr")             # VR viewer pane
+viewer_capture(viewer=1, path="C:/tmp/v1.png")   # 2D viewer pane
+```
+
+`index` selects among multiple visible viewports (on-screen order); `embed=True`
+also returns the image as base64 for clients without filesystem access. The
+image is always the *device-pixel* framebuffer, so it is larger than the
+widget's logical size at display scaling above 100%.
+
 
 ## Safety
 

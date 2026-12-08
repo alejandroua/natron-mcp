@@ -102,7 +102,7 @@ def start_modal_watchdog() -> None:
     import time as _time
 
     from .host_process import modal_policy
-    from .modal_windows import dialog_candidates, modal_dismiss
+    from .modal_windows import dialog_candidates, modal_answer
 
     failures: dict[str, int] = {}
 
@@ -150,10 +150,12 @@ def start_modal_watchdog() -> None:
                 _watchdog_log("session %s (pid %s) unresponsive x%d; dialogs: %s; auto-%s"
                               % (sid, pid, n, [w["title"] for w in cands], policy))
                 try:
-                    res = modal_dismiss(int(pid), policy)
-                    _watchdog_log("dismiss result: %s" % res)
+                    # save -> press Return (default/Yes); discard -> Escape (No/Cancel)
+                    action = "accept" if policy == "save" else "reject"
+                    res = modal_answer(int(pid), action)
+                    _watchdog_log("auto-answer (%s) result: %s" % (action, res))
                 except Exception as exc:
-                    _watchdog_log("dismiss error: %r" % exc)
+                    _watchdog_log("auto-answer error: %r" % exc)
                 failures[sid] = 0
             for sid in list(failures):
                 if sid not in alive_ids:
@@ -205,10 +207,12 @@ async def serve_stdio() -> None:
 
     @mcp.tool
     def session_modal_status(session: str | None = None) -> dict:
-        """Report whether a modal dialog is currently blocking the host GUI (titles, classes, buttons).
+        """Report whether a modal dialog is blocking the host GUI and what it says.
 
-        Works even when the host is fully wedged: queried via the bridge first,
-        with an OS-level window scan (host process windows) as fallback.
+        Returns the active dialog plus every visible dialog with title, text,
+        informative/detailed text, buttons (text, role, standard button,
+        default), checkboxes and input fields. Works via the bridge, with an
+        OS-level window scan fallback when the host is fully wedged.
         """
         try:
             return _call_timeout("session.modal_status", None, session, 3.0)
@@ -218,29 +222,98 @@ async def serve_stdio() -> None:
                 from .modal_windows import modal_status as os_modal_status
                 st = os_modal_status(int(pid))
                 st["source"] = "os_scan"
-                st["note"] = "bridge unresponsive; answered from a window scan of the host process"
+                st["note"] = ("bridge unresponsive; answered from a window scan of the host "
+                              "(titles/buttons only; use session_dialog_answer for actions)")
                 return st
             return {"modal_active": None, "error": "no session/pid available"}
 
     @mcp.tool
-    def session_modal_dismiss(action: str = "discard", session: str | None = None,
-                              title_sub: str = "") -> dict:
-        """Answer a modal dialog that is blocking the host GUI.
+    def session_dialogs(session: str | None = None) -> dict:
+        """List visible dialogs with rich contents (GUI sessions, bridge reachable).
 
-        action: "discard" | "save" | "cancel" | "close" — matched against dialog buttons
-        (in-host), else the dialog window is closed (WM_CLOSE acts as cancel/reject).
-        Works even when the host is fully wedged (OS-level fallback).
+        Each dialog includes title, message text, informative/detailed text,
+        buttons (label, role, QMessageBox standard button, default flag),
+        checkboxes and input fields. This is the read side of dialog
+        interception; use session_dialog_answer to answer one.
+
+        When the host is wedged by a Python-initiated modal, the bridge cannot
+        run; this falls back to an OS window scan (Windows) with titles/buttons
+        only.
         """
         try:
-            return _call_timeout("session.modal_dismiss", {"action": action}, session, 3.0)
+            return _call_timeout("dialogs.list", None, session, 3.0)
         except Exception:
             pid = _session_pid(session)
+            if pid:
+                from .modal_windows import modal_status as os_modal_status
+                st = os_modal_status(int(pid))
+                st["source"] = "os_scan"
+                st["note"] = ("bridge unresponsive: rich dialog contents unavailable; "
+                              "this is the OS window scan")
+                return st
+            return {"available": False, "error": "no session/pid available"}
+
+    @mcp.tool
+    def session_dialog_answer(action: str = "accept", button: str = "",
+                              title_sub: str = "", index: int = 0,
+                              checkbox: str = "", checkbox_state: bool = True,
+                              dry_run: bool = False,
+                              session: str | None = None) -> dict:
+        """Answer a visible dialog by semantic action or explicit button label.
+
+        `action`: accept | reject | save | discard | cancel | close | ok | yes |
+        no | retry | ignore | reset | help. It matches button text, Qt button
+        role and QMessageBox standard button (so "Yes"/"No"/"Discard"/"Cancel"
+        are chosen by semantics, not by guessing the first button).
+        `button`: exact/partial label (overrides action), e.g. "Restore",
+        "Don't Save", "Yes".
+        `title_sub`: only answer a dialog whose title/message contains this.
+        `index`: pick among multiple matching dialogs.
+        `checkbox`/`checkbox_state`: set a named checkbox ("Don't ask again").
+        `dry_run=True` returns the chosen button without clicking.
+
+        In-host path works while the bridge can execute. If a Python-initiated
+        modal holds the GIL (bridge wedged), falls back to Windows OS-level
+        messages: BM_CLICK on native buttons, otherwise Return/Escape for
+        accept/reject.
+        """
+        try:
+            return _call_timeout("dialogs.answer",
+                                 {"action": action, "button": button,
+                                  "title": title_sub, "index": index,
+                                  "checkbox": checkbox,
+                                  "checkbox_state": checkbox_state,
+                                  "dry_run": dry_run},
+                                 session, 8.0)
+        except Exception as exc:
+            pid = _session_pid(session)
             if not pid:
-                return {"dismissed": False, "error": "no session/pid available for OS-level dismiss"}
-            from .modal_windows import modal_dismiss as os_modal_dismiss
-            res = os_modal_dismiss(int(pid), action, title_sub or None)
+                return {"answered": False,
+                        "error": "no session/pid available for OS-level answer",
+                        "detail": str(exc)}
+            from .modal_windows import modal_answer
+            res = modal_answer(int(pid), action, title_sub or None,
+                               button or None, dry_run=dry_run, index=index,
+                               checkbox=checkbox or None,
+                               checkbox_state=checkbox_state)
             res["source"] = "os_scan"
+            res["bridge_error"] = str(exc)
             return res
+
+    @mcp.tool
+    def session_modal_dismiss(action: str = "discard", session: str | None = None,
+                              title_sub: str = "", button: str = "",
+                              index: int = 0, checkbox: str = "",
+                              checkbox_state: bool = True) -> dict:
+        """Answer a modal dialog (backward-compatible alias for session_dialog_answer).
+
+        action: "discard" | "save" | "cancel" | "close" | "accept" | "reject" | ...
+        Prefer session_dialog_answer when you know the button label.
+        """
+        return session_dialog_answer(action=action, session=session,
+                                     title_sub=title_sub, button=button,
+                                     index=index, checkbox=checkbox,
+                                     checkbox_state=checkbox_state)
 
     @mcp.tool
     def session_restart(session_id: str = "", mode: str = "", timeout: float = 120.0) -> dict:
@@ -395,6 +468,93 @@ async def serve_stdio() -> None:
     def layers_list(session: str | None = None) -> dict:
         """List views and image planes available in the project."""
         return _call("layers.list", session=session)
+
+    @mcp.tool
+    def gui_widgets(query: str | None = None, include_actions: bool = True,
+                    limit: int = 250, session: str | None = None) -> dict:
+        """List visible Natron GUI widgets so you can click them (GUI sessions only).
+
+        Each item has class, object_name, text, tooltip, window, global-screen
+        rect [x,y,w,h], and center [x,y]. Menus/menu bars/toolbars also list
+        their visible actions (label + rect), and tab bars list their tabs.
+        Pass a `center` to gui_click(x=, y=), or a label to gui_click(text=).
+        `query` filters by class/object name/text/tooltip/action/tab label.
+
+        Example: find the pane menu button with query="Manage the layouts",
+        click it, then list again to see the open menu's actions.
+        """
+        return _call("gui.widgets",
+                     {"query": query, "include_actions": include_actions, "limit": limit},
+                     session=session)
+
+    @mcp.tool
+    def gui_click(x: int | None = None, y: int | None = None,
+                  text: str | None = None, object_name: str | None = None,
+                  class_name: str | None = None, action: str | None = None,
+                  menu: str | None = None, index: int = 0,
+                  button: str = "left", clicks: int = 1,
+                  modifiers: list[str] | None = None,
+                  offset: list[int] | None = None,
+                  dry_run: bool = False,
+                  session: str | None = None) -> dict:
+        """Click a control in the Natron GUI by synthesizing Qt mouse events (GUI only).
+
+        Target one of:
+        - `action`: label of an item in an already-open menu (e.g. right-click
+          or click a menu button first, then action="New 3D viewport");
+          optionally narrow with `menu`.
+        - `x`,`y`: global screen pixels from gui_widgets' `center`.
+        - `text` / `object_name` / `class_name`: a visible widget; `index`
+          selects among duplicates.
+
+        `button`: left | right | middle. `clicks`: 1 (default) or 2 for a
+        double-click. `modifiers`: ["shift","ctrl","alt","meta"]. `offset`:
+        [dx,dy] pixels from the resolved center. `dry_run=True` resolves and
+        returns the target without sending anything.
+
+        The event is queued on Natron's Qt main loop (one turn) so a click that
+        opens a modal dialog cannot wedge the bridge. Call gui_widgets again
+        after a moment to verify. Returns the resolved target and the actual
+        widget under the point.
+        """
+        return _call("gui.click",
+                     {"x": x, "y": y, "text": text, "object_name": object_name,
+                      "class_name": class_name, "action": action, "menu": menu,
+                      "index": index, "button": button, "clicks": clicks,
+                      "modifiers": modifiers, "offset": offset, "dry_run": dry_run},
+                     session=session)
+
+    @mcp.tool
+    def viewport_screenshot(path: str | None = None, index: int = 0, kind: str = "3d",
+                            embed: bool = False, session: str | None = None) -> dict:
+        """PNG of a 3D viewport pane's framebuffer (GUI only).
+
+        Reads the pane's own GL framebuffer (`grabFramebuffer`), so it works
+        while the window is covered or unfocused and needs no screen capture.
+        `index` selects among several visible viewports, in on-screen order.
+        `kind`: "3d" (Natron::Viewport3D) or "vr" (Natron::ViewportVR).
+
+        `path` is where to write the PNG (default: a temp file). `embed=True`
+        also returns the image as base64. The result carries `widget` - class,
+        rect, center, device pixel ratio and logical size - so the pane can be
+        clicked afterwards with gui_click.
+        """
+        return _call("capture.viewport",
+                     {"path": path, "index": index, "kind": kind, "embed": embed},
+                     session=session)
+
+    @mcp.tool
+    def viewer_capture(path: str | None = None, viewer: int = 1, embed: bool = False,
+                       session: str | None = None) -> dict:
+        """PNG of a 2D viewer pane's framebuffer (GUI only).
+
+        `viewer` is 1-based, in on-screen order (1 = leftmost/topmost reader or
+        viewer pane). Same output format as viewport_screenshot: the PNG path,
+        its size, the bytes written and the widget geometry.
+        """
+        return _call("capture.viewer",
+                     {"path": path, "viewer": viewer, "embed": embed},
+                     session=session)
 
     @mcp.tool
     def exec_python(code: str, session: str | None = None) -> dict:

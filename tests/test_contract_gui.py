@@ -58,11 +58,20 @@ def gui_session():
             sessions = [s for s in sess.load_sessions(check_liveness=True) if s.get("mode") == "gui"]
             if sessions:
                 s = sessions[-1]
+                cand = None
                 try:
-                    client = TinyClient(s["host"], s["port"])
+                    cand = TinyClient(s["host"], s["port"])
+                    # The socket can be bound before Natron's main loop is
+                    # ready to dispatch ops. Prove the dispatcher answers
+                    # before accepting this session (startup can take 20-30 s).
+                    cand.call("meta.instance_info", timeout=10)
+                    client = cand
                     break
-                except OSError:
-                    pass
+                except Exception:
+                    try:
+                        cand.close()
+                    except Exception:
+                        pass
             time.sleep(0.5)
         if client is None:
             raise AssertionError("no reachable GUI bridge session within 120s")
@@ -71,7 +80,11 @@ def gui_session():
         stable = 0
         ready_deadline = time.time() + 120
         while time.time() < ready_deadline:
-            info = client.call("meta.instance_info", timeout=10)
+            try:
+                info = client.call("meta.instance_info", timeout=10)
+            except Exception:
+                time.sleep(1)
+                continue
             count = info.get("plugin_count") or 0
             if count == last and count > 0:
                 stable += 1
@@ -218,3 +231,148 @@ def test_gui_project_new_with_dirty_project(gui_session):
     # the bridge itself must still be responsive after the reset
     info = gui_session.call("meta.instance_info", timeout=15)
     assert info["mode"] == "gui"
+
+
+def _wait_gui_widgets(gui_session, query: str, predicate, timeout: float = 8.0):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        last = gui_session.call("gui.widgets", {"query": query, "limit": 100})
+        for widget in last.get("widgets", []):
+            if predicate(widget):
+                return last, widget
+        time.sleep(0.25)
+    return last, None
+
+
+def test_gui_widgets_and_dry_run_click(gui_session):
+    """Widget enumeration + target resolution must work without moving the mouse."""
+    res = gui_session.call("gui.widgets", {"query": "Manage the layouts", "limit": 50})
+    assert res.get("available") is True
+    buttons = [w for w in res["widgets"] if "Manage the layouts" in w.get("tooltip", "")]
+    assert buttons, res
+    button = buttons[0]
+    dry = gui_session.call("gui.click",
+                           {"x": button["center"][0], "y": button["center"][1],
+                            "dry_run": True})
+    assert dry["dry_run"] is True
+    assert dry["dispatched"] is False
+    assert dry["hit"]["enabled"] is True
+    assert dry["hit"]["rect"] == button["rect"]
+
+
+def test_gui_click_opens_pane_menu(gui_session):
+    """Mouse-click a pane's layout button and see the transient menu (the
+    3D-viewport entry is created by C++ only when this menu opens)."""
+    res = gui_session.call("gui.widgets", {"query": "Manage the layouts", "limit": 50})
+    buttons = [w for w in res["widgets"] if "Manage the layouts" in w.get("tooltip", "")]
+    assert buttons, res
+    button = buttons[0]
+    click = gui_session.call("gui.click",
+                             {"x": button["center"][0], "y": button["center"][1]})
+    assert click["dispatched"] is True
+
+    _last, menu = _wait_gui_widgets(
+        gui_session, "New 3D viewport",
+        lambda w: w.get("class") == "QMenu" and any(
+            a.get("text") == "New 3D viewport" for a in w.get("actions", [])))
+    assert menu is not None, "pane menu did not open or lacks 'New 3D viewport'"
+    action = [a for a in menu["actions"] if a.get("text") == "New 3D viewport"][0]
+    assert action["enabled"] is True
+    assert action["rect"][2] > 0 and action["rect"][3] > 0
+    # Close the transient menu; it is a QMenu popup, not a QDialog button.
+    try:
+        gui_session.call("session.modal_dismiss", {"action": "close"}, timeout=3)
+    except Exception:
+        pass
+
+
+def test_gui_dialogs_list_and_answer(gui_session):
+    """Rich dialog interception: read a custom dialog and answer it by role."""
+    code = "\n".join([
+        "from PySide6.QtWidgets import (QApplication, QDialog, QVBoxLayout, QLabel,",
+        "                               QCheckBox, QDialogButtonBox)",
+        "app2 = QApplication.instance()",
+        "dlg = QDialog()",
+        "dlg.setWindowTitle('natron-mcp test dialog')",
+        "lay = QVBoxLayout(dlg)",
+        "lay.addWidget(QLabel('Custom dialog body text.'))",
+        "cb = QCheckBox(\"Don't ask again\")",
+        "lay.addWidget(cb)",
+        "bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)",
+        "bb.accepted.connect(dlg.accept)",
+        "bb.rejected.connect(dlg.reject)",
+        "lay.addWidget(bb)",
+        "app2._natron_mcp_test_dialog = dlg",
+        "dlg.show()",
+        "result = {'shown': True}",
+    ])
+    out = gui_session.call("exec.python", {"code": code})
+    assert out["status"] == "ok", out
+
+    res = gui_session.call("dialogs.list")
+    matches = [d for d in res.get("dialogs", []) if d.get("title") == "natron-mcp test dialog"]
+    assert matches, res
+    dialog = matches[0]
+    texts = [b["text"] for b in dialog["buttons"]]
+    assert "OK" in texts and "Cancel" in texts
+    assert any("Don't ask again" in cb["text"] for cb in dialog["checkboxes"])
+
+    dry = gui_session.call("dialogs.answer", {
+        "action": "accept", "title": "natron-mcp test dialog",
+        "checkbox": "Don't ask again", "dry_run": True})
+    assert dry["dry_run"] is True
+    assert dry["button"]["text"] == "OK"
+    assert dry["checkbox"]["checked"] is True
+
+    answered = gui_session.call("dialogs.answer", {
+        "action": "accept", "title": "natron-mcp test dialog",
+        "checkbox": "Don't ask again"})
+    assert answered["answered"] is True
+    time.sleep(0.5)
+    res2 = gui_session.call("dialogs.list")
+    remaining = [d for d in res2.get("dialogs", [])
+                 if d.get("title") == "natron-mcp test dialog"]
+    assert not remaining, "dialog still open after answer"
+
+
+def test_gui_viewport_screenshot(gui_session):
+    """Create a 3D viewport pane, then capture its framebuffer to a PNG."""
+    import os
+
+    # Open the pane menu and create the viewport (C++-only action).
+    res = gui_session.call("gui.widgets", {"query": "Manage the layouts", "limit": 50})
+    buttons = [w for w in res["widgets"] if "Manage the layouts" in w.get("tooltip", "")]
+    if not buttons:
+        pytest.skip("no pane menu in this layout")
+    gui_session.call("gui.click", {"x": buttons[0]["center"][0], "y": buttons[0]["center"][1]})
+    _last, menu = _wait_gui_widgets(
+        gui_session, "New 3D viewport",
+        lambda w: w.get("class") == "QMenu" and any(
+            a.get("text") == "New 3D viewport" for a in w.get("actions", [])))
+    if menu is None:
+        pytest.skip("pane menu did not open")
+    gui_session.call("gui.click", {"action": "New 3D viewport"})
+
+    deadline = time.time() + 10
+    shot = None
+    while time.time() < deadline:
+        try:
+            shot = gui_session.call("capture.viewport", {"index": 0}, timeout=60)
+        except Exception:
+            shot = None
+        if shot and shot.get("bytes"):
+            break
+        time.sleep(0.5)
+
+    assert shot, "capture.viewport returned nothing"
+    assert shot["class"] == "Natron::Viewport3D"
+    assert os.path.getsize(shot["path"]) == shot["bytes"] > 0
+    img_w, img_h = shot["image_size"]
+    widget = shot["widget"]
+    # The framebuffer is the device-pixel size, so it is never smaller than the
+    # widget's logical size.
+    assert img_w >= widget["widget_size"][0]
+    assert img_h >= widget["widget_size"][1]
+    assert shot["widget"]["device_pixel_ratio"] >= 1.0
+    os.remove(shot["path"])

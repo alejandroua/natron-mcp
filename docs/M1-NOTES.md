@@ -75,3 +75,59 @@ MCP server (out-of-host):
 3. If the host is truly stuck (no dialog, no response): `session_restart`.
 4. Prevention: prefer `project_new` (auto pre-save) over manual
    `resetProject`; never run unbounded network I/O in `exec_python`.
+
+## Rich dialog interception (2026-12-08)
+
+M1 could answer a modal only by guessed button text (`discard`/`save`/...).
+That is not enough for error dialogs or a save-changes prompt where Yes/No/
+Cancel mean different things. Added:
+
+Bridge:
+- `dialogs.list` — every visible `QDialog` (including `QMessageBox`,
+  `QFileDialog`, custom dialogs) with title, text, informative text, detailed
+  text, labels, class, modality, geometry, buttons (text, class, enabled,
+  role, `QMessageBox` standard button, default), checkboxes, and input fields.
+- `dialogs.answer` — answer by semantic action (`accept`, `reject`, `save`,
+  `discard`, `cancel`, `close`, `ok`, `yes`, `no`, `retry`, `ignore`, `reset`,
+  `help`), by explicit button label, or by `QMessageBox` standard button;
+  optional checkbox set, title filter, index, and `dry_run`.
+- `session.modal_status` / `session.modal_dismiss` now return the rich dialog
+  data and delegate to `dialogs.answer`; the old button-text scan remains as a
+  fallback.
+
+MCP server:
+- `session_dialogs` — rich list (bridge), OS window scan fallback.
+- `session_dialog_answer` — rich answer; if the bridge is wedged, fall back to
+  `modal_windows.modal_answer`.
+- `uia_dialogs` — Windows UI Automation fallback. It reads the Qt
+  accessibility tree through the OS (message text, button names/automation
+  IDs, checkboxes) and invokes a specific control by name. This works while
+  the host is wedged and without focus/native child HWNDs. Requires
+  `comtypes` (Windows-only dependency in `server/pyproject.toml`).
+- `modal_windows.modal_answer` — strategy: (1) UIA invoke the named/semantic
+  button and toggle checkboxes; (2) `BM_CLICK` a native button if UIA did not
+  answer; (3) Return (accept/default-Yes) or Escape (reject/No/Cancel). This
+  is what makes Python-initiated modals answerable even though they hold the
+  GIL. Verified live: UIA selected **Yes**, **No**, **Discard** and **Cancel**
+  by name on wedged `QMessageBox`es, toggled a custom dialog checkbox, and
+  the bridge recovered. Return/Escape remain as the fallback when UIA is
+  unavailable.
+- Watchdog and `sessions_spawn` now use `modal_answer` (`save` → accept/UIA,
+  `discard` → reject/UIA) instead of unconditionally sending `WM_CLOSE`.
+
+Limits:
+- Rich contents and UIA require Windows and the bridge/OS accessibility tree.
+  A Python-initiated modal may hold the GIL, but UIA runs outside the host and
+  still works; the in-host bridge cannot run.
+- UIA needs `comtypes`; without it the old OS scan + Return/Escape path remains.
+- UIA can be slow on a hung host; calls have no per-call timeout. Prefer
+  `session_dialog_answer(..., dry_run=True)` first.
+- The OS scan still only sees visible, captioned top-level windows with width
+  < 1200 px. UIA cannot help with a dialog that is not a window at all.
+- Qt usually renders dialog buttons as alien widgets, so `BM_CLICK` often has
+  nothing to click; UIA and Return/Escape are the working paths.
+- A `QMessageBox` checkbox is only exposed if Qt creates it as a visible
+  child; custom `QDialog` checkboxes work. `QMessageBox.setCheckBox` was not
+  reliably enumerable in the fork build tested (calling `checkBox()` after a
+  non-modal `show()` crashed the host), so treat message-box checkboxes as
+  best-effort.

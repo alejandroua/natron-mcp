@@ -553,8 +553,25 @@ def _active_modal() -> tuple[Any, dict[str, Any] | None]:
 
 
 def modal_status() -> dict[str, Any]:
-    w, info = _active_modal()
-    return {"modal_active": w is not None, **(info or {"title": None, "buttons": []})}
+    """Rich dialog status: active modal plus every visible dialog's contents."""
+    try:
+        from .dialogs import list_dialogs
+        data = list_dialogs()
+        active = next((d for d in data["dialogs"] if d.get("active")), None)
+        first = active or (data["dialogs"][0] if data["dialogs"] else None)
+        return {
+            "modal_active": active is not None,
+            "title": first.get("title") if first else None,
+            "buttons": [b.get("text", "") for b in first.get("buttons", [])] if first else [],
+            "active_dialog": active,
+            "dialogs": data["dialogs"],
+            "note": "use dialogs.answer / session_dialog_answer to choose a specific button.",
+        }
+    except Exception as exc:
+        w, info = _active_modal()
+        return {"modal_active": w is not None,
+                **(info or {"title": None, "buttons": []}),
+                "details_error": str(exc)}
 
 
 _MODAL_ACTION_KEYS = {
@@ -565,8 +582,37 @@ _MODAL_ACTION_KEYS = {
 }
 
 
-def modal_dismiss(action: str = "discard") -> dict[str, Any]:
+def modal_dismiss(action: str = "discard", title_sub: str = "", button: str = "",
+                  index: int = 0, checkbox: str = "",
+                  checkbox_state: bool = True) -> dict[str, Any]:
+    """Answer a dialog by semantic action, explicit button, or legacy text match.
+
+    Prefers the rich dialogs module (roles, QMessageBox standard buttons,
+    checkboxes); falls back to the original QPushButton text scan for older
+    hosts/custom dialogs.
+    """
+    try:
+        from .dialogs import answer_dialog
+    except Exception:
+        answer_dialog = None
     key = str(action).strip().lower()
+    if answer_dialog is not None:
+        mapped = {"discard": "discard", "save": "save", "cancel": "cancel",
+                  "close": "close", "accept": "accept", "reject": "reject",
+                  "ok": "ok", "yes": "yes", "no": "no"}.get(key, key)
+        try:
+            res = answer_dialog(mapped, button=button or None,
+                                title=title_sub or None, index=index,
+                                checkbox=checkbox or None,
+                                checkbox_state=checkbox_state)
+            out = dict(res)
+            out["dismissed"] = bool(res.get("answered"))
+            return out
+        except KeyError:
+            return {"dismissed": False, "modal_active": False}
+        except Exception:
+            pass  # fall through to the legacy text scan
+
     if key not in _MODAL_ACTION_KEYS:
         raise ValueError("action must be one of: discard, save, cancel, close")
     from PySide6.QtWidgets import QPushButton

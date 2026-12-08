@@ -53,7 +53,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 MARK_BEGIN = "# >>> natron-mcp staging (managed block, maintained by tools/mcp/install.py) >>>"
 MARK_END = "# <<< natron-mcp staging <<<"

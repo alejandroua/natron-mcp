@@ -158,11 +158,68 @@ def op_session_modal_status(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def op_session_modal_dismiss(args: dict[str, Any]) -> dict[str, Any]:
-    return api.modal_dismiss(str(args.get("action", "discard")))
+    return api.modal_dismiss(str(args.get("action", "discard")),
+                             str(args.get("title_sub", "") or ""),
+                             str(args.get("button", "") or ""),
+                             int(args.get("index", 0)),
+                             str(args.get("checkbox", "") or ""),
+                             bool(args.get("checkbox_state", True)))
+
+
+def op_dialogs_list(args: dict[str, Any]) -> dict[str, Any]:
+    from .dialogs import list_dialogs
+    return list_dialogs()
+
+
+def op_dialogs_answer(args: dict[str, Any]) -> dict[str, Any]:
+    from .dialogs import answer_dialog
+    return answer_dialog(str(args.get("action", "accept")),
+                         button=args.get("button") or None,
+                         title=args.get("title") or args.get("title_sub") or None,
+                         index=int(args.get("index", 0)),
+                         checkbox=args.get("checkbox") or None,
+                         checkbox_state=bool(args.get("checkbox_state", True)),
+                         dry_run=bool(args.get("dry_run", False)))
 
 
 def op_layers_list(args: dict[str, Any]) -> dict[str, Any]:
     return api.layers_list()
+
+
+def op_gui_widgets(args: dict[str, Any]) -> dict[str, Any]:
+    from .gui_input import gui_widgets
+    return gui_widgets(args.get("query"), bool(args.get("include_actions", True)),
+                       int(args.get("limit", 250)))
+
+
+def op_gui_click(args: dict[str, Any]) -> dict[str, Any]:
+    from .gui_input import gui_click
+    return gui_click(args.get("x"), args.get("y"),
+                     text=args.get("text"), object_name=args.get("object_name"),
+                     class_name=args.get("class_name"), action=args.get("action"),
+                     menu=args.get("menu"), index=int(args.get("index", 0)),
+                     button=str(args.get("button", "left")),
+                     clicks=int(args.get("clicks", 1)),
+                     modifiers=args.get("modifiers"),
+                     offset=args.get("offset"),
+                     dry_run=bool(args.get("dry_run", False)))
+
+
+def op_capture_viewport(args: dict[str, Any]) -> dict[str, Any]:
+    from .capture import viewport_screenshot
+    return viewport_screenshot(index=int(args.get("index", 0)),
+                               path=args.get("path"),
+                               kind=str(args.get("kind", "3d")),
+                               embed=bool(args.get("embed", False)),
+                               out_dir=args.get("out_dir"))
+
+
+def op_capture_viewer(args: dict[str, Any]) -> dict[str, Any]:
+    from .capture import viewer_capture
+    return viewer_capture(viewer=int(args.get("viewer", 1)),
+                          path=args.get("path"),
+                          embed=bool(args.get("embed", False)),
+                          out_dir=args.get("out_dir"))
 
 
 def op_exec_python(args: dict[str, Any]) -> dict[str, Any]:
@@ -225,6 +282,8 @@ OPS: dict[str, Handler] = {
     "session.shutdown": op_session_shutdown,
     "session.modal_status": op_session_modal_status,
     "session.modal_dismiss": op_session_modal_dismiss,
+    "dialogs.list": op_dialogs_list,
+    "dialogs.answer": op_dialogs_answer,
     "project.info": op_project_info,
     "project.set_settings": op_project_set_settings,
     "project.save": op_project_save,
@@ -247,6 +306,10 @@ OPS: dict[str, Handler] = {
     "params.keyframes_get": op_params_keyframes_get,
     "plugins.search": op_plugins_search,
     "layers.list": op_layers_list,
+    "gui.widgets": op_gui_widgets,
+    "gui.click": op_gui_click,
+    "capture.viewport": op_capture_viewport,
+    "capture.viewer": op_capture_viewer,
     "exec.python": op_exec_python,
     "render.start": op_render_start,
     "render.status": op_render_status,
@@ -257,6 +320,9 @@ READONLY_OPS = {
     "meta.instance_info", "session.echo", "session.modal_status", "project.info", "nodes.list", "nodes.get",
     "knobs.get", "params.expression_get", "params.animated_get", "params.keyframes_get",
     "plugins.search", "layers.list", "tasks.list", "render.status",
+    "gui.widgets",
+    "capture.viewport", "capture.viewer",
+    "dialogs.list",
 }
 
 MUTATING_UNDOABLE = READONLY_OPS ^ set(OPS) - {"session.shutdown", "session.echo"}
