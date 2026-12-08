@@ -525,8 +525,99 @@ async def serve_stdio() -> None:
                      session=session)
 
     @mcp.tool
-    def viewport_screenshot(path: str | None = None, index: int = 0, kind: str = "3d",
-                            embed: bool = False, session: str | None = None) -> dict:
+    def gui_drag(x: int | None = None, y: int | None = None,
+                 to_x: int | None = None, to_y: int | None = None,
+                 dx: int | None = None, dy: int | None = None,
+                 text: str | None = None, object_name: str | None = None,
+                 class_name: str | None = None, index: int = 0,
+                 button: str = "left", modifiers: list[str] | None = None,
+                 steps: int = 8, duration_ms: int = 120,
+                 offset: list[int] | None = None, dry_run: bool = False,
+                 session: str | None = None) -> dict:
+        """Drag a Natron GUI control with synthetic mouse events (GUI only).
+
+        This drives the 3D viewport camera, sliders, node graph panning, etc.
+        Start at `x`,`y` (global pixels) or a widget selector; end at
+        `to_x`,`to_y` or by `dx`,`dy`. The move sequence is spread over
+        `duration_ms` so Natron paints between moves.
+
+        For 3D viewport navigation prefer `viewport_navigate`, which knows the
+        orbit/pan/dolly bindings for the active preset.
+        """
+        return _call("gui.drag",
+                     {"x": x, "y": y, "to_x": to_x, "to_y": to_y,
+                      "dx": dx, "dy": dy, "text": text,
+                      "object_name": object_name, "class_name": class_name,
+                      "index": index, "button": button,
+                      "modifiers": modifiers, "steps": steps,
+                      "duration_ms": duration_ms, "offset": offset,
+                      "dry_run": dry_run},
+                     session=session)
+
+    @mcp.tool
+    def gui_scroll(x: int | None = None, y: int | None = None,
+                   delta: int = 1, horizontal: int = 0,
+                   text: str | None = None, object_name: str | None = None,
+                   class_name: str | None = None, index: int = 0,
+                   modifiers: list[str] | None = None,
+                   offset: list[int] | None = None, dry_run: bool = False,
+                   session: str | None = None) -> dict:
+        """Send a wheel event at a screen point or widget (GUI only).
+
+        On the 3D viewport a positive `delta` dollies/zooms in, negative out.
+        `horizontal` scrolls horizontally where the widget supports it.
+        """
+        return _call("gui.scroll",
+                     {"x": x, "y": y, "delta": delta,
+                      "horizontal": horizontal, "text": text,
+                      "object_name": object_name, "class_name": class_name,
+                      "index": index, "modifiers": modifiers,
+                      "offset": offset, "dry_run": dry_run},
+                     session=session)
+
+    @mcp.tool
+    def gui_key(key: str = "F", modifiers: list[str] | None = None,
+                text: str | None = None, object_name: str | None = None,
+                class_name: str | None = None, index: int = 0,
+                dry_run: bool = False, session: str | None = None) -> dict:
+        """Send a key press/release to a widget or the focused widget (GUI only).
+
+        3D viewport: `F` frames selection/reset, `W`/`E`/`R` choose the
+        translate/rotate/scale gizmo. Target the viewport explicitly with
+        `class_name="Natron::Viewport3D"` when it may not have focus.
+        """
+        return _call("gui.key",
+                     {"key": key, "modifiers": modifiers, "text": text,
+                      "object_name": object_name, "class_name": class_name,
+                      "index": index, "dry_run": dry_run},
+                     session=session)
+
+    @mcp.tool
+    def viewport_navigate(action: str = "orbit", dx: int = 80, dy: int = 0,
+                          index: int = 0, preset: str = "maya",
+                          steps: int = 8, duration_ms: int = 120,
+                          wheel: int = 1, dry_run: bool = False,
+                          session: str | None = None) -> dict:
+        """Navigate a visible 3D viewport pane (GUI only).
+
+        `action`:
+        - `orbit`, `pan`, `dolly` — drag by `dx`,`dy` using the binding for
+          `preset` (`maya` default / `blender` / `legacy`, matching
+          Preferences > 3D Viewport > Navigation preset);
+        - `wheel` — dolly via wheel, `wheel` notches (positive = in);
+        - `frame` — press F (frame selection, or reset if nothing selected);
+        - `reset` — click the viewport toolbar Reset button.
+
+        `index` selects among visible viewports. `dry_run=True` returns the
+        binding/plan without sending events.
+        """
+        return _call("viewport.navigate",
+                     {"action": action, "dx": dx, "dy": dy, "index": index,
+                      "preset": preset, "steps": steps,
+                      "duration_ms": duration_ms, "wheel": wheel,
+                      "dry_run": dry_run},
+                     session=session)
+
         """PNG of a 3D viewport pane's framebuffer (GUI only).
 
         Reads the pane's own GL framebuffer (`grabFramebuffer`), so it works
@@ -538,6 +629,20 @@ async def serve_stdio() -> None:
         also returns the image as base64. The result carries `widget` - class,
         rect, center, device pixel ratio and logical size - so the pane can be
         clicked afterwards with gui_click.
+        """
+        return _call("capture.viewport",
+                     {"path": path, "index": index, "kind": kind, "embed": embed},
+                     session=session)
+
+    @mcp.tool
+    def viewport_screenshot(path: str | None = None, index: int = 0, kind: str = "3d",
+                            embed: bool = False, session: str | None = None) -> dict:
+        """PNG of a 3D viewport pane's framebuffer (GUI only).
+
+        Reads the pane's own GL framebuffer (`grabFramebuffer`), so it works
+        while the window is covered or unfocused and needs no screen capture.
+        `index` selects among several visible viewports, in on-screen order.
+        `kind`: "3d" (Natron::Viewport3D) or "vr" (Natron::ViewportVR).
         """
         return _call("capture.viewport",
                      {"path": path, "index": index, "kind": kind, "embed": embed},

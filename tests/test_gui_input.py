@@ -12,6 +12,10 @@ from natron_mcp_bridge.gui_input import _clean, _score  # noqa: E402
 def test_gui_ops_are_registered():
     assert "gui.widgets" in dispatcher.OPS
     assert "gui.click" in dispatcher.OPS
+    assert "gui.drag" in dispatcher.OPS
+    assert "gui.scroll" in dispatcher.OPS
+    assert "gui.key" in dispatcher.OPS
+    assert "viewport.navigate" in dispatcher.OPS
     assert "gui.widgets" in dispatcher.READONLY_OPS
     assert "gui.click" not in dispatcher.READONLY_OPS
     assert "dialogs.list" in dispatcher.OPS

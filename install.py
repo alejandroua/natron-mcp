@@ -53,7 +53,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 MARK_BEGIN = "# >>> natron-mcp staging (managed block, maintained by tools/mcp/install.py) >>>"
 MARK_END = "# <<< natron-mcp staging <<<"
@@ -860,7 +860,7 @@ def run(args: argparse.Namespace) -> int:
         if not c:
             if str(target).lower().endswith(".appimage"):
                 die("not a Natron install: %s\n"
-                    "       AppImages are read-only — extract first and point at the\n"
+                    "       AppImages are read-only вЂ” extract first and point at the\n"
                     "       extracted folder:  ./%s --appimage-extract   ->  ./squashfs-root"
                     % (target, Path(target).name))
             die("not a Natron install or build tree: %s" % target)

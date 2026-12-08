@@ -334,8 +334,9 @@ def _resolve_widget(text: str | None = None, object_name: str | None = None,
             continue
         if class_name and class_name.lower() not in info["class"].lower():
             continue
+        class_exact = 1 if class_name and info["class"].lower() == class_name.lower() else 0
         priority = _interactive_priority(widget)
-        base = (priority, info["rect"][1], info["rect"][0], widget, info)
+        base = (class_exact, priority, info["rect"][1], info["rect"][0], widget, info)
         if text:
             added = False
             for value, source in ((info["text"], "text"), (info["tooltip"], "tooltip")):
@@ -369,12 +370,12 @@ def _resolve_widget(text: str | None = None, object_name: str | None = None,
             "no visible widget matched; call gui_widgets to list targets "
             f"(text={text!r}, object_name={object_name!r}, class_name={class_name!r})"
         )
-    candidates.sort(key=lambda c: (-c[0], -c[1], -c[2], c[3], c[4]))
+    candidates.sort(key=lambda c: (-c[0], -c[1], -c[2], -c[3], c[4], c[5]))
     idx = max(0, int(index))
     if idx >= len(candidates):
         raise IndexError(f"only {len(candidates)} matching widget(s); index {idx} out of range")
-    (_score_value, _onscreen, _priority, _y, _x, widget, info, point,
-     _kind) = candidates[idx]
+    (_score_value, _onscreen, _class_exact, _priority, _y, _x, widget, info,
+     point, _kind) = candidates[idx]
     return widget, info, point, len(candidates)
 
 
@@ -568,6 +569,284 @@ def _send_click(widget: Any, global_point: Any, button: Any, clicks: int,
             QtWidgets.QApplication.sendEvent(widget, context)
         except Exception:
             pass
+
+
+def _send_mouse_event(target: Any, event_type: Any, global_point: Any,
+                      button: Any, buttons: Any, modifiers: Any) -> None:
+    _QtCore, _QtGui, QtWidgets = _qt()
+    local = target.mapFromGlobal(global_point)
+    event = _mouse_event(event_type, local, global_point, button, buttons, modifiers)
+    QtWidgets.QApplication.sendEvent(target, event)
+
+
+def _resolve_pointer(x: int | None, y: int | None, text: str | None,
+                     object_name: str | None, class_name: str | None,
+                     index: int, offset: Iterable[int] | None
+                     ) -> tuple[Any, dict[str, Any] | None, Any, Any, int]:
+    """Resolve a screen point and the widget that should receive it."""
+    QtCore, _QtGui, _QtWidgets = _qt()
+    dx = dy = 0
+    if offset:
+        values = list(offset)
+        if len(values) != 2:
+            raise ValueError("offset must be [dx, dy]")
+        dx, dy = int(values[0]), int(values[1])
+    target_widget = None
+    target_info: dict[str, Any] | None = None
+    match_count = 1
+    if x is not None or y is not None:
+        if x is None or y is None:
+            raise ValueError("pass both x and y (global screen pixels)")
+        point = QtCore.QPoint(int(x) + dx, int(y) + dy)
+    else:
+        target_widget, target_info, selector_point, match_count = _resolve_widget(
+            text=text, object_name=object_name, class_name=class_name, index=index)
+        point = QtCore.QPoint(int(selector_point.x()) + dx,
+                              int(selector_point.y()) + dy)
+    hit_widget = _hit_test(point) or target_widget
+    if target_widget is not None and hit_widget is not target_widget:
+        try:
+            if not target_widget.isAncestorOf(hit_widget):
+                hit_widget = target_widget
+        except Exception:
+            hit_widget = target_widget
+    if not _alive(hit_widget):
+        hit_widget = target_widget if _alive(target_widget) else None
+    if hit_widget is None:
+        raise KeyError(
+            f"nothing is under screen point ({point.x()}, {point.y()}); "
+            "call gui_widgets for current geometry"
+        )
+    return target_widget, target_info, point, hit_widget, match_count
+
+
+def gui_drag(x: int | None = None, y: int | None = None,
+             to_x: int | None = None, to_y: int | None = None,
+             dx: int | None = None, dy: int | None = None,
+             text: str | None = None, object_name: str | None = None,
+             class_name: str | None = None, index: int = 0,
+             button: str = "left", modifiers: Iterable[str] | None = None,
+             steps: int = 8, duration_ms: int = 120,
+             offset: Iterable[int] | None = None,
+             dry_run: bool = False) -> dict[str, Any]:
+    """Press, move and release a mouse drag on a Natron GUI widget.
+
+    This is what drives the 3D viewport camera: a drag with the active
+    navigation binding (see ``viewport_navigate`` for semantic orbit/pan/dolly)
+    turns, tracks or dollies the camera. Use ``gui_scroll`` for wheel dolly.
+
+    Target the start with ``x``/``y`` or ``text``/``object_name``/``class_name``.
+    End at ``to_x``/``to_y`` or by ``dx``/``dy`` pixels. The sequence is queued
+    on the Qt event loop with ``steps`` moves over ``duration_ms`` so Natron
+    paints and processes between moves.
+    """
+    QtCore, _QtGui, _QtWidgets = _qt()
+    mod = _modifiers(modifiers)
+    btn = _button(button)
+    count = max(1, min(int(steps), 200))
+    duration = max(0, int(duration_ms))
+    interval = duration // count if duration > 0 else 0
+    _target_widget, target_info, start, hit_widget, match_count = _resolve_pointer(
+        x, y, text, object_name, class_name, index, offset)
+    if to_x is not None or to_y is not None:
+        if to_x is None or to_y is None:
+            raise ValueError("pass both to_x and to_y")
+        end = QtCore.QPoint(int(to_x), int(to_y))
+    else:
+        if dx is None and dy is None:
+            raise ValueError("pass to_x/to_y or dx/dy for the drag end")
+        end = QtCore.QPoint(start.x() + int(dx or 0), start.y() + int(dy or 0))
+
+    result: dict[str, Any] = {
+        "dispatched": False,
+        "dry_run": bool(dry_run),
+        "start": [int(start.x()), int(start.y())],
+        "end": [int(end.x()), int(end.y())],
+        "button": (button or "left").lower(),
+        "modifiers": [str(m) for m in (modifiers or [])],
+        "steps": count,
+        "duration_ms": duration,
+        "matches": match_count,
+        "target": target_info,
+        "hit": _widget_info(hit_widget),
+    }
+    if dry_run:
+        result["note"] = "dry_run: drag plan returned, no event sent"
+        return result
+
+    no_button = _enum("MouseButton", "NoButton")
+    QEvent = QtCore.QEvent
+
+    def _step(i: int) -> None:
+        try:
+            if i == 0:
+                _send_mouse_event(hit_widget, QEvent.MouseMove, start,
+                                  no_button, no_button, mod)
+                _send_mouse_event(hit_widget, QEvent.MouseButtonPress, start,
+                                  btn, btn, mod)
+            elif i >= count:
+                _send_mouse_event(hit_widget, QEvent.MouseMove, end,
+                                  no_button, btn, mod)
+                _send_mouse_event(hit_widget, QEvent.MouseButtonRelease, end,
+                                  btn, no_button, mod)
+            else:
+                t = i / float(count)
+                point = QtCore.QPoint(
+                    int(round(start.x() + (end.x() - start.x()) * t)),
+                    int(round(start.y() + (end.y() - start.y()) * t)))
+                _send_mouse_event(hit_widget, QEvent.MouseMove, point,
+                                  no_button, btn, mod)
+        except Exception:
+            pass
+        if i < count:
+            QtCore.QTimer.singleShot(interval, lambda: _step(i + 1))
+        else:
+            try:
+                _pending.remove(_step)
+            except ValueError:
+                pass
+
+    _pending.append(_step)
+    QtCore.QTimer.singleShot(0, lambda: _step(0))
+    result["dispatched"] = True
+    result["async"] = True
+    result["note"] = "drag queued on the Qt main loop; call gui_widgets/capture to verify"
+    return result
+
+
+def _wheel_event(local: Any, global_point: Any, angle_delta: Any,
+                 modifiers: Any) -> Any:
+    QtCore, QtGui, _QtWidgets = _qt()
+    no_button = _enum("MouseButton", "NoButton")
+    pixel_delta = QtCore.QPoint(0, 0)
+    try:
+        return QtGui.QWheelEvent(QtCore.QPointF(local), QtCore.QPointF(global_point),
+                                 pixel_delta, angle_delta, no_button, modifiers,
+                                 QtCore.Qt.ScrollPhase.NoScrollPhase, False)
+    except TypeError:  # PySide2/Qt5
+        return QtGui.QWheelEvent(local, global_point, pixel_delta, angle_delta,
+                                 no_button, modifiers, QtCore.Qt.NoScrollPhase, False)
+
+
+def gui_scroll(x: int | None = None, y: int | None = None,
+               delta: int = 1, horizontal: int = 0,
+               text: str | None = None, object_name: str | None = None,
+               class_name: str | None = None, index: int = 0,
+               modifiers: Iterable[str] | None = None,
+               offset: Iterable[int] | None = None,
+               dry_run: bool = False) -> dict[str, Any]:
+    """Send a wheel event at a screen point or widget (3D wheel dolly/zoom)."""
+    QtCore, _QtGui, QtWidgets = _qt()
+    if int(delta) == 0 and int(horizontal) == 0:
+        raise ValueError("delta and horizontal cannot both be zero")
+    mod = _modifiers(modifiers)
+    _target_widget, target_info, point, hit_widget, match_count = _resolve_pointer(
+        x, y, text, object_name, class_name, index, offset)
+    result = {
+        "dispatched": False,
+        "dry_run": bool(dry_run),
+        "position": [int(point.x()), int(point.y())],
+        "delta": int(delta),
+        "horizontal": int(horizontal),
+        "matches": match_count,
+        "target": target_info,
+        "hit": _widget_info(hit_widget),
+    }
+    if dry_run:
+        result["note"] = "dry_run: no wheel event sent"
+        return result
+    angle = QtCore.QPoint(int(horizontal) * 120, int(delta) * 120)
+    try:
+        local = hit_widget.mapFromGlobal(point)
+        event = _wheel_event(local, point, angle, mod)
+        QtWidgets.QApplication.sendEvent(hit_widget, event)
+        result["dispatched"] = True
+        result["note"] = "wheel event sent"
+    except Exception as exc:
+        result["error"] = "%s: %s" % (type(exc).__name__, exc)
+    return result
+
+
+_KEY_ALIASES = {
+    "return": "Key_Return", "enter": "Key_Return",
+    "escape": "Key_Escape", "esc": "Key_Escape",
+    "space": "Key_Space", "tab": "Key_Tab",
+    "delete": "Key_Delete", "del": "Key_Delete",
+    "backspace": "Key_Backspace",
+    "left": "Key_Left", "right": "Key_Right",
+    "up": "Key_Up", "down": "Key_Down",
+    "home": "Key_Home", "end": "Key_End",
+}
+
+
+def _key_code(key: str) -> int:
+    QtCore, _QtGui, _QtWidgets = _qt()
+    name = str(key or "").strip()
+    if not name:
+        raise ValueError("key is required")
+    low = name.lower()
+    if low in _KEY_ALIASES:
+        return int(getattr(QtCore.Qt.Key, _KEY_ALIASES[low]))
+    if len(name) == 1:
+        candidate = "Key_" + name.upper()
+        if hasattr(QtCore.Qt.Key, candidate):
+            return int(getattr(QtCore.Qt.Key, candidate))
+    candidate = "Key_" + low.capitalize()
+    if hasattr(QtCore.Qt.Key, candidate):
+        return int(getattr(QtCore.Qt.Key, candidate))
+    raise ValueError("unknown key: %r (use a letter, digit or special key name)" % key)
+
+
+def gui_key(key: str = "F", modifiers: Iterable[str] | None = None,
+            text: str | None = None, object_name: str | None = None,
+            class_name: str | None = None, index: int = 0,
+            dry_run: bool = False) -> dict[str, Any]:
+    """Send a key press/release to a widget (or the focused widget).
+
+    Handy for the 3D viewport: ``F`` frames the selection/reset, ``W``/``E``/``R``
+    select translate/rotate/scale gizmo mode. Target the viewport explicitly
+    with ``class_name="Natron::Viewport3D"`` when it may not have focus.
+    """
+    QtCore, QtGui, QtWidgets = _qt()
+    mod = _modifiers(modifiers)
+    code = _key_code(key)
+    target_widget = None
+    target_info = None
+    match_count = 1
+    if text or object_name or class_name:
+        target_widget, target_info, _point, match_count = _resolve_widget(
+            text=text, object_name=object_name, class_name=class_name, index=index)
+    else:
+        app = QtWidgets.QApplication.instance()
+        target_widget = app.focusWidget() if app is not None else None
+        if target_widget is None and app is not None:
+            target_widget = app.activeWindow()
+        if target_widget is None:
+            raise KeyError("no focused widget; pass class_name/text to choose a target")
+        target_info = _widget_info(target_widget)
+    result = {
+        "dispatched": False,
+        "dry_run": bool(dry_run),
+        "key": str(key),
+        "modifiers": [str(m) for m in (modifiers or [])],
+        "matches": match_count,
+        "target": target_info,
+    }
+    if dry_run:
+        result["note"] = "dry_run: no key event sent"
+        return result
+    text_value = str(key) if len(str(key)) == 1 else ""
+    try:
+        target_widget.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
+        press = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, code, mod, text_value)
+        release = QtGui.QKeyEvent(QtCore.QEvent.KeyRelease, code, mod, text_value)
+        QtWidgets.QApplication.sendEvent(target_widget, press)
+        QtWidgets.QApplication.sendEvent(target_widget, release)
+        result["dispatched"] = True
+        result["note"] = "key events sent"
+    except Exception as exc:
+        result["error"] = "%s: %s" % (type(exc).__name__, exc)
+    return result
 
 
 def _button(name: str) -> Any:

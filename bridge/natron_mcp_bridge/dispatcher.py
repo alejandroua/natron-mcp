@@ -205,6 +205,58 @@ def op_gui_click(args: dict[str, Any]) -> dict[str, Any]:
                      dry_run=bool(args.get("dry_run", False)))
 
 
+def op_gui_drag(args: dict[str, Any]) -> dict[str, Any]:
+    from .gui_input import gui_drag
+    return gui_drag(args.get("x"), args.get("y"),
+                    to_x=args.get("to_x"), to_y=args.get("to_y"),
+                    dx=args.get("dx"), dy=args.get("dy"),
+                    text=args.get("text"), object_name=args.get("object_name"),
+                    class_name=args.get("class_name"),
+                    index=int(args.get("index", 0)),
+                    button=str(args.get("button", "left")),
+                    modifiers=args.get("modifiers"),
+                    steps=int(args.get("steps", 8)),
+                    duration_ms=int(args.get("duration_ms", 120)),
+                    offset=args.get("offset"),
+                    dry_run=bool(args.get("dry_run", False)))
+
+
+def op_gui_scroll(args: dict[str, Any]) -> dict[str, Any]:
+    from .gui_input import gui_scroll
+    return gui_scroll(args.get("x"), args.get("y"),
+                      delta=int(args.get("delta", 1)),
+                      horizontal=int(args.get("horizontal", 0)),
+                      text=args.get("text"), object_name=args.get("object_name"),
+                      class_name=args.get("class_name"),
+                      index=int(args.get("index", 0)),
+                      modifiers=args.get("modifiers"),
+                      offset=args.get("offset"),
+                      dry_run=bool(args.get("dry_run", False)))
+
+
+def op_gui_key(args: dict[str, Any]) -> dict[str, Any]:
+    from .gui_input import gui_key
+    return gui_key(str(args.get("key", "F")),
+                   modifiers=args.get("modifiers"),
+                   text=args.get("text"), object_name=args.get("object_name"),
+                   class_name=args.get("class_name"),
+                   index=int(args.get("index", 0)),
+                   dry_run=bool(args.get("dry_run", False)))
+
+
+def op_viewport_navigate(args: dict[str, Any]) -> dict[str, Any]:
+    from .viewport_nav import viewport_navigate
+    return viewport_navigate(str(args.get("action", "orbit")),
+                             dx=int(args.get("dx", 80)),
+                             dy=int(args.get("dy", 0)),
+                             index=int(args.get("index", 0)),
+                             preset=str(args.get("preset", "maya")),
+                             steps=int(args.get("steps", 8)),
+                             duration_ms=int(args.get("duration_ms", 120)),
+                             wheel=int(args.get("wheel", 1)),
+                             dry_run=bool(args.get("dry_run", False)))
+
+
 def op_capture_viewport(args: dict[str, Any]) -> dict[str, Any]:
     from .capture import viewport_screenshot
     return viewport_screenshot(index=int(args.get("index", 0)),
@@ -308,6 +360,10 @@ OPS: dict[str, Handler] = {
     "layers.list": op_layers_list,
     "gui.widgets": op_gui_widgets,
     "gui.click": op_gui_click,
+    "gui.drag": op_gui_drag,
+    "gui.scroll": op_gui_scroll,
+    "gui.key": op_gui_key,
+    "viewport.navigate": op_viewport_navigate,
     "capture.viewport": op_capture_viewport,
     "capture.viewer": op_capture_viewer,
     "exec.python": op_exec_python,

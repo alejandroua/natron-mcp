@@ -376,3 +376,43 @@ def test_gui_viewport_screenshot(gui_session):
     assert img_h >= widget["widget_size"][1]
     assert shot["widget"]["device_pixel_ratio"] >= 1.0
     os.remove(shot["path"])
+
+
+def test_gui_viewport_navigation(gui_session):
+    """Orbit/wheel a 3D viewport and prove the framebuffer changes."""
+    import hashlib
+
+    try:
+        first = gui_session.call("capture.viewport", {"index": 0}, timeout=60)
+    except Exception:
+        pytest.skip("no 3D viewport in this layout")
+    before = Path(first["path"])
+    try:
+        h0 = hashlib.sha256(before.read_bytes()).hexdigest()
+
+        orbit = gui_session.call("viewport.navigate", {
+            "action": "orbit", "dx": 100, "dy": 20, "preset": "maya"})
+        assert orbit["dispatch"]["dispatched"] is True
+        time.sleep(1.2)
+        second = gui_session.call("capture.viewport", {
+            "index": 0, "path": str(before.with_name("nav-orbit.png"))}, timeout=60)
+        h1 = hashlib.sha256(Path(second["path"]).read_bytes()).hexdigest()
+        assert h1 != h0, "orbit did not change the viewport framebuffer"
+
+        wheel = gui_session.call("viewport.navigate", {
+            "action": "wheel", "wheel": 2})
+        assert wheel["dispatch"]["dispatched"] is True
+        time.sleep(0.8)
+        third = gui_session.call("capture.viewport", {
+            "index": 0, "path": str(before.with_name("nav-wheel.png"))}, timeout=60)
+        h2 = hashlib.sha256(Path(third["path"]).read_bytes()).hexdigest()
+        assert h2 != h1, "wheel did not change the viewport framebuffer"
+
+        frame = gui_session.call("viewport.navigate", {"action": "frame"})
+        assert frame["dispatch"]["dispatched"] is True
+        reset = gui_session.call("viewport.navigate", {"action": "reset"})
+        assert reset["dispatch"]["dispatched"] is True
+        Path(second["path"]).unlink(missing_ok=True)
+        Path(third["path"]).unlink(missing_ok=True)
+    finally:
+        before.unlink(missing_ok=True)

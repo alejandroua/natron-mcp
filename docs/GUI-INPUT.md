@@ -55,6 +55,41 @@ opens a modal dialog (`QMenu.exec`, a file chooser) must not block the bridge
 op and its response. Call `gui_widgets` again after a moment to verify the
 result.
 
+### `gui_drag(...)`
+
+Press, move and release: for viewport orbit/pan/dolly, sliders, node-graph
+panning. Start at `x`,`y` or a selector; end at `to_x`,`to_y` or by `dx`,`dy`.
+The path is spread over `steps`/`duration_ms` so the widget paints between
+moves. The drag is queued asynchronously; `dry_run=True` returns the plan.
+
+### `gui_scroll(...)`
+
+Wheel event at a point/widget. On the 3D viewport a positive `delta` dollies
+in, negative out. Synchronous, so a following capture sees the result.
+
+### `gui_key(...)`
+
+Key press/release to a widget or the focused widget. For the 3D viewport:
+`F` frames selection/reset, `W`/`E`/`R` choose the gizmo mode. Target it with
+`class_name="Natron::Viewport3D"` when it lacks focus. Synchronous.
+
+### `viewport_navigate(...)`
+
+Semantic navigation of a visible `Natron::Viewport3D`:
+
+| action | binding |
+|---|---|
+| `orbit` | Maya: Alt+LMB · Blender: MMB · Legacy: MMB |
+| `pan` | Maya: Alt+MMB · Blender: Shift+MMB · Legacy: Shift+MMB |
+| `dolly` | Maya: Alt+RMB · Blender: Ctrl+MMB · Legacy: Alt+RMB |
+| `wheel` | wheel dolly/zoom (`wheel` notches) |
+| `frame` | `F` frame selection / reset |
+| `reset` | viewport toolbar “Reset” button |
+
+`preset` is `maya` (default), `blender` or `legacy` and must match
+Preferences > 3D Viewport > Navigation preset. `index` selects among visible
+viewports. `dry_run=True` returns the binding and drag plan.
+
 ## Recipe: create the 3D viewport pane
 
 ```
@@ -84,8 +119,8 @@ how the menu's items are exposed as widgets.
 - GUI sessions only. `NatronRenderer` / headless has no `QApplication`; both
   ops raise a clear error. `gui_widgets` is read-only and is allowed in
   `NATRON_MCP_READONLY=1` sessions; `gui_click` is a mutating op and is denied.
-- Mouse only: no keyboard events, drag or scroll (yet). For parameters prefer
-  `knobs_set`; use clicks only for GUI-only actions.
+- GUI input is in-process Qt events. For parameters prefer `knobs_set`; use
+  mouse/key input only for GUI-only actions and viewport navigation.
 - Menus created by `QMenu.exec` are transient. Open the menu and click its
   action promptly; do not run long operations between the two calls.
 - Every click is audit-logged like any other op.

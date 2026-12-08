@@ -154,10 +154,11 @@ For the HTTP transport point any MCP client at `http://127.0.0.1:8765/mcp`.
 `node_disconnect`, `node_position_set`, `knobs_get`, `knobs_set`,
 `param_expression_set/get`, `param_keyframe_set/remove`,
 `param_keyframes_get`, `param_animated_get`, `plugins_search`, `layers_list`,
-`gui_widgets`, `gui_click` (GUI sessions: enumerate controls and synthesize
-mouse clicks), `viewport_screenshot`, `viewer_capture` (GUI sessions: PNG of a
-3D viewport or 2D viewer framebuffer), `exec_python` (AST-gated, enabled by
-default), `render_start`,
+`gui_widgets`, `gui_click`, `gui_drag`, `gui_scroll`, `gui_key`,
+`viewport_navigate` (GUI sessions: enumerate controls, synthesize mouse/key
+input, navigate the 3D viewport), `viewport_screenshot`, `viewer_capture` (GUI
+sessions: PNG of a 3D viewport or 2D viewer framebuffer), `exec_python`
+(AST-gated, enabled by default), `render_start`,
 `render_status`, `tasks_list`, `events_poll`, plus M1's `sessions_spawn`,
 `session_kill`, `session_restart`, `session_modal_status`,
 `session_modal_dismiss`, and dialog interception's `session_dialogs`,
@@ -186,6 +187,24 @@ gui_click(action="New 3D viewport")       # creates Natron::Viewport3DTab
 Clicks are deferred one Qt event-loop turn so a click that opens a modal
 dialog cannot wedge the bridge. See [`docs/GUI-INPUT.md`](docs/GUI-INPUT.md)
 for the full contract, limits and safety notes.
+
+### 3D viewport navigation
+
+`viewport_navigate` drives the visible `Natron::Viewport3D` pane through the
+same Qt mouse/key handlers a user uses:
+
+```text
+viewport_navigate(action="orbit", dx=100, dy=20)     # Maya/Nuke preset
+viewport_navigate(action="pan",   dx=60,  dy=30)
+viewport_navigate(action="dolly", dx=40,  dy=0)
+viewport_navigate(action="wheel", wheel=2)           # wheel dolly/zoom
+viewport_navigate(action="frame")                    # F: frame/reset
+viewport_navigate(action="reset")                    # toolbar Reset camera
+```
+
+`preset` is `maya` (default), `blender` or `legacy` and must match
+Preferences > 3D Viewport > Navigation preset. The generic primitives are
+`gui_drag`, `gui_scroll` and `gui_key` for other panes/widgets.
 
 ### Dialog interception
 
